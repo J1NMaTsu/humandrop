@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pose Tower Battle</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-converter"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgl"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/body-segmentation"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;900&display=swap');
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0f172a;
+            color: white;
+            overflow: hidden;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        .flash {
+            animation: flash-anim 0.15s ease-out;
+        }
+
+        @keyframes flash-anim {
+            0% {
+                background: rgba(255, 255, 255, 0.4);
+            }
+
+            100% {
+                background: transparent;
+            }
+        }
+
+        #countdown-text {
+            transition: transform 0.15s ease, color 0.15s ease;
+        }
+    </style>
+</head>
+
+<body class="flex flex-col items-center justify-center min-h-screen">
+
+    <div class="mb-6 text-center">
+        <h1 class="text-3xl font-black tracking-[0.2em] text-white/20 uppercase mb-1">Pose Tower Battle</h1>
+    </div>
+
+    <div id="game-container"
+        class="relative border border-white/10 rounded-2xl overflow-hidden shadow-[0_0_50px_rgba(0,0,0,0.5)] bg-black/20"
+        style="width: 700px; height: 600px;">
+
+        <!-- Physics canvas (Matter.js renders here - background only) -->
+        <canvas id="game-canvas" style="position:absolute;top:0;left:0;width:700px;height:600px;"></canvas>
+
+        <!-- Sprite overlay canvas (draws piece images on top) -->
+        <canvas id="sprite-canvas"
+            style="position:absolute;top:0;left:0;width:700px;height:600px;pointer-events:none;"></canvas>
+
+        <div id="flash-overlay" class="absolute inset-0 pointer-events-none z-50"></div>
+
+        <!-- Score -->
+        <div class="absolute top-4 right-4 z-10">
+            <div
+                class="bg-black/50 backdrop-blur-md border border-white/20 rounded-full px-4 py-1 text-sm font-bold text-white/80">
+                PIECES: <span id="pieces-count">0</span>
+            </div>
+        </div>
+
+        <!-- Countdown -->
+        <div id="countdown-container"
+            class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-20"
+            style="display:none;">
+            <div id="countdown-text" class="text-8xl font-black text-white drop-shadow-lg">5</div>
+        </div>
+
+        <!-- Start Screen -->
+        <div id="start-screen"
+            class="absolute inset-0 flex items-center justify-center bg-black/60 backdrop-blur-sm z-30">
+            <div class="text-center max-w-sm px-8">
+                <button id="start-button" disabled
+                    class="group flex flex-col items-center gap-4 transition-transform hover:scale-110 disabled:opacity-50 disabled:hover:scale-100 mb-6">
+                    <div
+                        class="w-24 h-24 bg-white/10 rounded-full flex items-center justify-center border-2 border-white/20 group-hover:bg-white/20 transition-colors relative">
+                        <div id="loader"
+                            class="w-12 h-12 border-4 border-white/20 border-t-white rounded-full animate-spin absolute">
+                        </div>
+                        <div id="play-icon"
+                            class="hidden w-0 h-0 border-t-[15px] border-t-transparent border-l-[25px] border-l-white border-b-[15px] border-b-transparent ml-2">
+                        </div>
+                    </div>
+                    <span id="start-label" class="text-xl font-bold tracking-[0.3em] text-white uppercase">Preparing
+                        AI...</span>
+                </button>
+                <div id="loading-progress" class="space-y-2">
+                    <div class="h-1 w-full bg-white/10 rounded-full overflow-hidden">
+                        <div class="h-full bg-white/40 animate-pulse w-3/4"></div>
+                    </div>
+                    <p class="text-white/40 text-[10px] uppercase tracking-widest leading-relaxed">
+                        Downloading body segmentation model...<br />This may take a moment on the first run.
+                    </p>
+                </div>
+                <p id="camera-status" class="mt-4 text-red-400 text-xs hidden">カメラへのアクセスが拒否されました</p>
+            </div>
+        </div>
+
+        <!-- Game Over Screen -->
+        <div id="gameover-screen"
+            class="absolute inset-0 flex items-center justify-center bg-red-900/40 backdrop-blur-md z-30 hidden">
+            <div class="text-center">
+                <h2 class="text-6xl font-black text-white mb-2 tracking-tighter">GAME OVER</h2>
+                <p class="text-white/80 text-xl mb-8 font-bold">SCORE: <span id="final-score">0</span></p>
+                <button id="retry-button"
+                    class="px-8 py-3 bg-white text-black font-black rounded-full hover:bg-white/90 transition-colors">
+                    RETRY
+                </button>
+            </div>
+        </div>
+
+        <!-- Camera preview -->
+        <div
+            class="absolute top-4 left-1/2 -translate-x-1/2 w-32 h-24 border border-white/20 rounded-lg overflow-hidden bg-black shadow-lg z-10">
+            <video id="video" autoplay playsinline muted class="w-full h-full object-cover scale-x-[-1]"></video>
+        </div>
+
+        <div
+            class="absolute bottom-4 left-4 text-white/20 text-[10px] pointer-events-none uppercase tracking-widest z-10">
+            Auto-drop every 5s
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            const { Engine, Render, Runner, Bodies, Composite, Events, Body, Vector } = Matter;
+
+            const CW = 700, CH = 600;
+            const PLATFORM_Y = 510;
+            const DROP_INTERVAL = 5;
+            const SETTLE_DELAY = 600;
+            const FORCE_SETTLE_MS = 3500;
+
+            let engine, render, runner, segmenter;
+            let gameState = 'idle';
+            let piecesCount = 0;
+            let countdown = DROP_INTERVAL;
+            let isCameraStable = false;
+            let lastDropTime = 0;
+            let settleStartTime = 0;
+            let prevStable = null;
+            let targetViewY = CH / 2;
+            let currentViewY = CH / 2;
+            let pieces = []; // { body, spriteImg, w, h, offsetX, offsetY }
+
+            const video = document.getElementById('video');
+            const gameCanvas = document.getElementById('game-canvas');
+            const spriteCanvas = document.getElementById('sprite-canvas');
+            const spriteCtx = spriteCanvas.getContext('2d');
+            const piecesCountEl = document.getElementById('pieces-count');
+            const countdownText = document.getElementById('countdown-text');
+            const countdownContainer = document.getElementById('countdown-container');
+            const startScreen = document.getElementById('start-screen');
+            const gameoverScreen = document.getElementById('gameover-screen');
+            const flashOverlay = document.getElementById('flash-overlay');
+            const startButton = document.getElementById('start-button');
+            const loader = document.getElementById('loader');
+            const playIcon = document.getElementById('play-icon');
+            const startLabel = document.getElementById('start-label');
+            const finalScore = document.getElementById('final-score');
+
+            spriteCanvas.width = CW;
+            spriteCanvas.height = CH;
+
+            // ─── Camera & Model ───────────────────────────────────────────────
+            async function setupCamera() {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 }, audio: false });
+                    video.srcObject = stream;
+                    checkReady();
+                } catch (e) {
+                    document.getElementById('camera-status').classList.remove('hidden');
+                }
+            }
+
+            async function loadModel() {
+                try {
+                    segmenter = await bodySegmentation.createSegmenter(
+                        bodySegmentation.SupportedModels.MediaPipeSelfieSegmentation,
+                        { runtime: 'mediapipe', solutionPath: 'https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation', modelType: 'landscape' }
+                    );
+                    const dummy = document.createElement('canvas');
+                    dummy.width = 100; dummy.height = 100;
+                    await segmenter.segmentPeople(dummy);
+                    checkReady();
+                } catch (e) { console.error('Model load failed', e); }
+            }
+
+            function checkReady() {
+                if (video.srcObject && segmenter) {
+                    startButton.disabled = false;
+                    loader.classList.add('hidden');
+                    playIcon.classList.remove('hidden');
+                    startLabel.innerText = 'START GAME';
+                    document.getElementById('loading-progress').classList.add('hidden');
+                }
+            }
+
+            // ─── Drop Piece ───────────────────────────────────────────────────
+            async function dropPiece() {
+                if (!segmenter || gameState !== 'playing') return;
+
+                const seg = await segmenter.segmentPeople(video);
+                if (!seg || seg.length === 0) return;
+
+                const mask = await seg[0].mask.toCanvasImageSource();
+
+                const PW = 128; // プレビューのw-32 = 128px
+                const PH = 96;  // プレビューのh-24 = 96px
+
+                // Build sprite (person cutout)
+                const spriteC = document.createElement('canvas');
+                spriteC.width = PW; spriteC.height = PH;
+                const sc = spriteC.getContext('2d');
+                sc.translate(PW, 0); sc.scale(-1, 1);
+                sc.drawImage(video, 0, 0, PW, PH);
+                sc.globalCompositeOperation = 'destination-in';
+                sc.drawImage(mask, 0, 0, PW, PH);
+                sc.globalCompositeOperation = 'source-over';
+
+                // Build mask canvas (mirrored, for alpha sampling)
+                const maskC = document.createElement('canvas');
+                maskC.width = PW; maskC.height = PH;
+                const mc = maskC.getContext('2d');
+                mc.translate(PW, 0); mc.scale(-1, 1);
+                mc.drawImage(mask, 0, 0, PW, PH);
+                const maskData = mc.getImageData(0, 0, PW, PH).data;
+
+                // 縦スライス方式: 列ごとに上端・下端を求めて1本の矩形にする
+                // → パーツ数が最大 COLS 本になり接触計算が激減する
+                const COLS = 10;
+                const colW = PW / COLS;
+                const parts = [];
+
+                for (let col = 0; col < COLS; col++) {
+                    const cx = Math.floor((col + 0.5) * colW);
+                    let top = -1, bottom = -1;
+                    for (let row = 0; row < PH; row++) {
+                        const a = maskData[(row * PW + cx) * 4 + 3];
+                        if (a > 128) {
+                            if (top === -1) top = row;
+                            bottom = row;
+                        }
+                    }
+                    if (top === -1) continue;
+                    const h = bottom - top + 1;
+                    const lx = (col + 0.5) * colW - PW / 2;
+                    const ly = top + h / 2 - PH / 2;
+                    parts.push(Bodies.rectangle(lx, ly, colW + 1, h, {
+                        render: { visible: false }
+                    }));
+                }
+
+                if (parts.length === 0) return;
+
+                const piece = Body.create({
+                    parts,
+                    restitution: 0.0,
+                    friction: 0.85,
+                    frictionStatic: 0.9,
+                    frictionAir: 0.03,
+                    density: 0.004,
+                    label: 'piece',
+                    render: { visible: false }
+                });
+
+                // Matter auto-moves the compound body's origin to its CoM.
+                // piece.position is now the CoM in local-space coords (relative to the
+                // frame center we intended). We need to record this offset so we can
+                // draw the sprite aligned properly.
+                const comOffX = piece.position.x;  // CoM offset from our (0,0) frame center
+                const comOffY = piece.position.y;
+
+                // Place the body so its CoM lands at the top of the screen center
+                const spawnWorldX = CW / 2 + comOffX;
+                const spawnWorldY = render.bounds.min.y + 16 + 96 + PH / 2;
+                Body.setPosition(piece, { x: spawnWorldX, y: spawnWorldY });
+
+                Composite.add(engine.world, piece);
+
+                // Store sprite info: the offset from CoM to the sprite's top-left corner
+                // sprite top-left = CoM - (comOffX + PW/2, comOffY + PH/2)
+                const img = new Image();
+                img.src = spriteC.toDataURL('image/png');
+                pieces.push({ body: piece, img, w: PW, h: PH, offX: -(comOffX + PW / 2), offY: -(comOffY + PH / 2) });
+
+                piecesCount++;
+                piecesCountEl.innerText = piecesCount;
+                lastDropTime = Date.now();
+
+                flashOverlay.classList.add('flash');
+                setTimeout(() => flashOverlay.classList.remove('flash'), 150);
+            }
+
+            // ─── Sprite Rendering ─────────────────────────────────────────────
+            function drawSprites() {
+                spriteCtx.clearRect(0, 0, CW, CH);
+                if (gameState !== 'playing') return;
+
+                const viewOffsetY = render.bounds.min.y;
+
+                for (const p of pieces) {
+                    if (!p.img.complete) continue;
+                    const bx = p.body.position.x;
+                    const by = p.body.position.y;
+                    const angle = p.body.angle;
+
+                    // Convert world coords to screen coords
+                    const sx = bx;
+                    const sy = by - viewOffsetY;
+
+                    spriteCtx.save();
+                    spriteCtx.translate(sx, sy);
+                    spriteCtx.rotate(angle);
+                    spriteCtx.drawImage(p.img, p.offX, p.offY, p.w, p.h);
+                    spriteCtx.restore();
+                }
+            }
+
+            // ─── Physics Init ─────────────────────────────────────────────────
+            function initPhysics() {
+                if (runner) Runner.stop(runner);
+                if (render) { Render.stop(render);}
+                pieces = [];
+
+                engine = Engine.create({
+                    gravity: { y: 1.8 },
+                    enableSleeping: true,
+                    positionIterations: 10,
+                    velocityIterations: 8,
+                    constraintIterations: 4
+                });
+
+                // スリープ感度を高める（デフォルトより早く眠らせる）
+                Matter.Sleeping._motionSleepThreshold = 0.05;
+
+                gameCanvas.getContext('2d');
+                render = Render.create({
+                    canvas: gameCanvas,
+                    engine,
+                    options: {
+                        width: CW, height: CH,
+                        wireframes: false,
+                        background: 'transparent',
+                        hasBounds: true
+                    }
+                });
+
+                const platform = Bodies.rectangle(CW / 2, PLATFORM_Y, 180, 20, {
+                    isStatic: true, friction: 1.0, frictionStatic: 1.0, label: 'platform',
+                    render: { fillStyle: '#6366f1' }
+                });
+                const leftWall = Bodies.rectangle(-50, 0, 100, 40000, { isStatic: true, render: { visible: false } });
+                const rightWall = Bodies.rectangle(CW + 50, 0, 100, 40000, { isStatic: true, render: { visible: false } });
+
+                Composite.add(engine.world, [platform, leftWall, rightWall]);
+
+                targetViewY = CH / 2;
+                currentViewY = CH / 2;
+                settleStartTime = 0;
+                prevStable = null;
+                isCameraStable = false;
+                lastDropTime = Date.now();
+
+                Events.on(engine, 'afterUpdate', () => {
+                    const allBodies = Composite.allBodies(engine.world);
+                    const gamePieces = allBodies.filter(b => b.label === 'piece');
+
+                    let highestY = PLATFORM_Y;
+                    let allSettled = true;
+                    let gameOverTriggered = false;
+
+                    for (const b of gamePieces) {
+                        if (b.position.y < highestY) highestY = b.position.y;
+                        const speed = Math.hypot(b.velocity.x, b.velocity.y);
+
+                        // 微小な速度は強制ゼロ化してジッタを消す
+                        if (speed < 0.15 && Math.abs(b.angularVelocity) < 0.01) {
+                            Body.setVelocity(b, { x: 0, y: 0 });
+                            Body.setAngularVelocity(b, 0);
+                        }
+
+                        if (speed > 0.4 && !b.isSleeping) allSettled = false;
+                        if (b.position.y > PLATFORM_Y + 350) {
+                            gameOverTriggered = true;
+                            Composite.remove(engine.world, b);
+                            pieces = pieces.filter(p => p.body !== b);
+                        }
+                    }
+
+                    if (Date.now() - lastDropTime > FORCE_SETTLE_MS) allSettled = true;
+                    if (gamePieces.length === 0) allSettled = true;
+
+                    // Game over
+                    if (gameOverTriggered && gameState === 'playing') {
+                        gameState = 'gameover';
+                        countdownContainer.style.display = 'none';
+                        gameoverScreen.classList.remove('hidden');
+                        finalScore.innerText = piecesCount;
+                        Runner.stop(runner);
+                        return;
+                    }
+
+                    // Camera / settle logic
+                    let isStableNow = false;
+                    if (allSettled && gamePieces.length > 0) {
+                        if (settleStartTime === 0) settleStartTime = Date.now();
+                        if (Date.now() - settleStartTime > SETTLE_DELAY) {
+                            const desired = highestY - CH * 0.25;
+                            targetViewY = Math.min(CH / 2, desired);
+                            if (Math.abs(targetViewY - currentViewY) < 8) isStableNow = true;
+                        }
+                    } else if (gamePieces.length === 0) {
+                        settleStartTime = 0;
+                        isStableNow = true;
+                    } else {
+                        settleStartTime = 0;
+                    }
+
+                    const diff = targetViewY - currentViewY;
+                    currentViewY += Math.abs(diff) > 0.5 ? diff * 0.2 : diff;
+
+                    if (isStableNow !== prevStable) {
+                        prevStable = isStableNow;
+                        isCameraStable = isStableNow;
+                        countdownContainer.style.display = isStableNow && gameState === 'playing' ? 'block' : 'none';
+                    }
+
+                    Render.lookAt(render, {
+                        min: { x: 0, y: currentViewY - CH / 2 },
+                        max: { x: CW, y: currentViewY + CH / 2 }
+                    });
+
+                    drawSprites();
+                });
+
+                Render.run(render);
+                runner = Runner.create();
+                Runner.run(runner, engine);
+            }
+
+            // ─── Game Flow ────────────────────────────────────────────────────
+            function startGame() {
+                piecesCount = 0;
+                piecesCountEl.innerText = '0';
+                countdown = DROP_INTERVAL;
+                gameState = 'playing';
+                startScreen.classList.add('hidden');
+                gameoverScreen.classList.add('hidden');
+                countdownText.innerText = countdown;
+                initPhysics();
+                startTimer();
+            }
+
+            function startTimer() {
+                let timerInterval = setInterval(() => {
+                    if (gameState !== 'playing') { clearInterval(timerInterval); return; }
+
+                    if (isCameraStable) {
+                        countdown--;
+                        countdownText.innerText = countdown;
+
+                        if (countdown <= 2) {
+                            countdownText.style.color = '#f87171';
+                            countdownText.style.transform = 'scale(1.2)';
+                        } else {
+                            countdownText.style.color = 'white';
+                            countdownText.style.transform = 'scale(1)';
+                        }
+
+                        if (countdown <= 0) {
+                            dropPiece();
+                            countdown = DROP_INTERVAL;
+                            countdownText.innerText = countdown;
+                            countdownText.style.color = 'white';
+                            countdownText.style.transform = 'scale(1)';
+                        }
+                    }
+                }, 1000);
+            }
+
+            startButton.addEventListener('click', startGame);
+            document.getElementById('retry-button').addEventListener('click', startGame);
+
+            setupCamera();
+            loadModel();
+        })();
+    </script>
+</body>
+
+</html>
